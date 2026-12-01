@@ -112,15 +112,20 @@ public class ImapAsyncClient {
         /** Unit for IdleStateHandler parameters. */
         private TimeUnit timeUnit;
 
+        /** Largest literal read from the server, in bytes. */
+        private final int maxLiteralBytes;
+
         /**
          * Initializes {@link ImapClientChannelInitializer} with the read time out value.
          *
          * @param imapReadTimeoutValue timeout value for server not responding after write command is sent
          * @param unit unit of time
+         * @param maxLiteralBytes largest literal read from the server, in bytes
          */
-        private ImapClientChannelInitializer(final int imapReadTimeoutValue, final TimeUnit unit) {
+        private ImapClientChannelInitializer(final int imapReadTimeoutValue, final TimeUnit unit, final int maxLiteralBytes) {
             this.imapReadTimeoutValue = imapReadTimeoutValue;
             this.timeUnit = unit;
+            this.maxLiteralBytes = maxLiteralBytes;
         }
 
         @Override
@@ -129,7 +134,7 @@ public class ImapAsyncClient {
 
             // setting all idle timeout to ensure event will only be triggered when both read and write not happened for the given time
             pipeline.addLast(IDLE_STATE_HANDLER_NAME, new IdleStateHandler(0, 0, imapReadTimeoutValue, timeUnit)); // duplex
-            pipeline.addLast(IMAP_LINE_DECODER_HANDLER_NAME, new ImapClientRespReader(Integer.MAX_VALUE)); // inbound
+            pipeline.addLast(IMAP_LINE_DECODER_HANDLER_NAME, new ImapClientRespReader(Integer.MAX_VALUE, maxLiteralBytes)); // inbound
             pipeline.addLast(STRING_DECODER_HANDLER_NAME, new StringDecoder(StandardCharsets.US_ASCII)); // inbound
             pipeline.addLast(STRING_ENCODER_HANDLER_NAME, new StringEncoder(StandardCharsets.US_ASCII)); // outbound
             pipeline.addLast(STRING_IMAP_MSG_RESPONSE_NAME, new ImapClientRespDecoder()); // inbound to convert to IMAPResponse
@@ -218,10 +223,16 @@ public class ImapAsyncClient {
         // obtain config values
         final int connectionTimeMillis = config.getConnectionTimeoutMillis();
         final int readTimeMillis = config.getReadTimeoutMillis();
+        final int maxLiteralBytes = config.getMaxLiteralBytes();
+        if (maxLiteralBytes < 0) {
+            final ImapFuture<ImapAsyncCreateSessionResponse> failedFuture = new ImapFuture<ImapAsyncCreateSessionResponse>();
+            failedFuture.done(new ImapAsyncClientException(FailureType.INVALID_INPUT));
+            return failedFuture;
+        }
 
         // ------------------------------------------------------------
         // setup ChannelInitializer, handlers here need to be session-less
-        bootstrap.handler(new ImapClientChannelInitializer(readTimeMillis, TimeUnit.MILLISECONDS));
+        bootstrap.handler(new ImapClientChannelInitializer(readTimeMillis, TimeUnit.MILLISECONDS, maxLiteralBytes));
 
         // ------------------------------------------------------------
         // connect to remote server now, setup connection timeout time before connection

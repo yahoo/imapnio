@@ -63,6 +63,9 @@ public class ImapAsyncClientException extends Exception {
         /** Given class type to parse to is unknown. */
         UNKNOWN_PARSE_RESULT_TYPE("Given class type to parse to is unknown."),
 
+        /** A response to the command announced a literal larger than the maximum allowed. The session stays usable. */
+        RESPONSE_LITERAL_TOO_LONG("Server response has a literal larger than the maximum allowed."),
+
         /** Invalid input. */
         INVALID_INPUT("Input is invalid.");
 

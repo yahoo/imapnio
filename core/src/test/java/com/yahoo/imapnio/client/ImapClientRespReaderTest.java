@@ -421,15 +421,27 @@ public class ImapClientRespReaderTest {
     }
 
     /**
-     * Tests that literals in the positions the grammar allows still frame with their data: after "(", a literal8 after SP, a literal in an
-     * untagged response whose name only starts like a status word, and a literal inside a BADCHARSET response code that continues past it.
+     * Tests that literals in untagged data responses frame with their data: in FETCH after "(", as a literal8 after SP, with a lower-case name
+     * and twice in one response; as the mailbox name of LIST, LSUB and STATUS; and in a response whose name only starts like a status word.
      */
     @Test
-    public void testLiteralsWhereGrammarAllowsThem() {
+    public void testDataResponseLiteralsFrameWithData() {
         final List<String> expected = Arrays.asList("* 1 FETCH (BODY[HEADER.FIELDS ({7}\r\nSUBJECT)] \"x\")\r\n",
-                "* 2 FETCH (BINARY[1] ~{3}\r\nabc)\r\n", "* OKAY {2}\r\nab\r\n",
-                "* NO [BADCHARSET (\"a]\\\"b\" {5}\r\nUTF-8 {3}\r\nabc)] unsupported {3}\r\n", "a1 OK\r\n");
+                "* 2 FETCH (BINARY[1] ~{3}\r\nabc)\r\n", "* 345 fetch (BODY[] {2}\r\nab)\r\n", "* 4 FETCH (A {1}\r\nx B {2}\r\nyz)\r\n",
+                "* LIST () \"/\" {6}\r\na {28}\r\n", "* LSUB () \"/\" {1}\r\na\r\n", "* STATUS {3}\r\na b (MESSAGES 1)\r\n", "* OKAY {2}\r\nab\r\n",
+                "* NOT {1}\r\na\r\n", "a1 OK\r\n");
         Assert.assertEquals(decodeFrames(String.join("", expected)), expected, "Each response should be one frame with its literals.");
+    }
+
+    /**
+     * Tests that a line ending in a braced count after SP does not open a literal unless it starts an untagged data response: not an untagged
+     * status response in either case, a tagged line, a line with no SP after "*", or a line too short to hold one.
+     */
+    @Test
+    public void testOnlyUntaggedDataResponseCarriesLiteral() {
+        final List<String> expected = Arrays.asList("* OK {2}\r\n", "* no {2}\r\n", "* Bad {2}\r\n", "* BYE {2}\r\n", "* PREAUTH {2}\r\n",
+                "a1 FETCH (X {2}\r\n", "*1 FETCH (X {2}\r\n", "}\r\n", "* }\r\n", "a2 OK\r\n");
+        Assert.assertEquals(decodeFrames(String.join("", expected)), expected, "Each line should be its own frame.");
     }
 
     /**
@@ -445,17 +457,96 @@ public class ImapClientRespReaderTest {
     }
 
     /**
-     * Tests that a literal announcing the largest int count is buffered without allocating that much up front, and waits for its bytes.
+     * Tests that a braced count at the very start of a line after a literal, where no SP or "(" precedes it, or after a non-digit, does not open a
+     * literal, and that a bare LF line is a frame of its own.
      */
     @Test
-    public void testHugeLiteralCountIsNotPreallocated() {
+    public void testBracedCountWithoutTokenStartIsNotLiteral() {
+        final List<String> expected = Arrays.asList("* 1 FETCH (A {1}\r\nx12}\r\n", "* 1 FETCH (A {1}\r\nx{5}\r\n", "* 1 FETCH (A {1}\r\nx~{5}\r\n",
+                "* 1 FETCH (A )}\r\n", "\n", "a1 OK\r\n");
+        Assert.assertEquals(decodeFrames(String.join("", expected)), expected, "Each response should be its own frame.");
+    }
+
+    /**
+     * Tests that a literal arriving in many reads is framed whole in a buffer sized to the response, rather than in one left oversized by
+     * repeated doubling.
+     */
+    @Test
+    public void testLargeLiteralBufferFitsResponse() {
+        final StringBuilder literal = new StringBuilder();
+        for (int i = 0; i < (1 << 20); i++) {
+            literal.append((char) ('a' + i % 26));
+        }
+        final String response = "* 1 FETCH (BODY[] {" + literal.length() + "}\r\n" + literal + ")\r\n";
+        final byte[] input = response.getBytes(StandardCharsets.US_ASCII);
         final EmbeddedChannel channel = new EmbeddedChannel(new ImapClientRespReader(Integer.MAX_VALUE));
-        channel.writeInbound(Unpooled.copiedBuffer("* 1 FETCH (BODY[] {2147483647}\r\nabc", StandardCharsets.US_ASCII));
-        final Object frame = channel.readInbound();
-        final boolean open = channel.isOpen();
+        final int read = 16 * 1024;
+        for (int off = 0; off < input.length; off += read) {
+            channel.writeInbound(Unpooled.wrappedBuffer(input, off, Math.min(read, input.length - off)));
+        }
+        final ByteBuf frame = channel.readInbound();
+        final String framed = frame.toString(StandardCharsets.US_ASCII);
+        final int capacity = frame.capacity();
+        frame.release();
         channel.finishAndReleaseAll();
-        Assert.assertNull(frame, "No frame should be produced before the literal bytes arrive.");
-        Assert.assertTrue(open, "The channel should stay open.");
+        Assert.assertEquals(framed, response, "The response should be one frame with its literal.");
+        Assert.assertTrue(capacity <= input.length + 16, "The buffer should fit the response, but its capacity is " + capacity);
+    }
+
+    /**
+     * Tests that a literal announcing more than the limit fails the read, that its response is dropped through a later literal and its last line,
+     * and that the responses after it are framed.
+     */
+    @Test
+    public void testLiteralOverLimitFailsAndDropsResponse() {
+        final EmbeddedChannel channel = new EmbeddedChannel(new ImapClientRespReader(Integer.MAX_VALUE, 4));
+        final ImapLiteralTooLongException e = Assert.expectThrows(ImapLiteralTooLongException.class, () -> channel.writeInbound(
+                Unpooled.copiedBuffer("* 1 FETCH (A {4}\r\nabcd B {5}\r\nab", StandardCharsets.US_ASCII)));
+        Assert.assertEquals(e.getMessage(), "literal length (5) exceeds the allowed maximum (4)", "Exception message mismatched.");
+        final String rest = "cde C {9}\r\n123456789 D {2}\r\nxy)\r\n* 2 FETCH (A {4}\r\nabcd)\r\na1 OK\r\n";
+        channel.writeInbound(Unpooled.copiedBuffer(rest, StandardCharsets.US_ASCII));
+        Assert.assertEquals(readFrames(channel), Arrays.asList("* 2 FETCH (A {4}\r\nabcd)\r\n", "a1 OK\r\n"),
+                "Only the responses after the dropped one should be framed.");
+    }
+
+    /**
+     * Tests that a line longer than the maximum inside a dropped response ends the dropping, so the responses after it are framed.
+     */
+    @Test
+    public void testTooLongLineInDroppedResponseEndsDropping() {
+        final EmbeddedChannel channel = new EmbeddedChannel(new ImapClientRespReader(16, 1));
+        Assert.expectThrows(TooLongFrameException.class,
+                () -> channel.writeInbound(Unpooled.copiedBuffer("* 1 FETCH (A {2}\r\nab", StandardCharsets.US_ASCII)));
+        Assert.expectThrows(TooLongFrameException.class,
+                () -> channel.writeInbound(Unpooled.copiedBuffer(" 12345678901234567\r\n", StandardCharsets.US_ASCII)));
+        channel.writeInbound(Unpooled.copiedBuffer("b1 OK\r\n", StandardCharsets.US_ASCII));
+        Assert.assertEquals(readFrames(channel), Arrays.asList("b1 OK\r\n"), "The response after the dropped one should be framed.");
+    }
+
+    /**
+     * Tests that a literal after the first in a response, which the buffer allocated for the first has no room for, is framed in a buffer grown
+     * once to fit it.
+     */
+    @Test
+    public void testLaterLiteralGrowsBufferToFit() {
+        final StringBuilder literal = new StringBuilder();
+        for (int i = 0; i < 70000; i++) {
+            literal.append((char) ('a' + i % 26));
+        }
+        final String response = "* 1 FETCH (A {1}\r\nx B {" + literal.length() + "}\r\n" + literal + ")\r\n";
+        final byte[] input = response.getBytes(StandardCharsets.US_ASCII);
+        final EmbeddedChannel channel = new EmbeddedChannel(new ImapClientRespReader(Integer.MAX_VALUE));
+        final int read = 16 * 1024;
+        for (int off = 0; off < input.length; off += read) {
+            channel.writeInbound(Unpooled.wrappedBuffer(input, off, Math.min(read, input.length - off)));
+        }
+        final ByteBuf frame = channel.readInbound();
+        final String framed = frame.toString(StandardCharsets.US_ASCII);
+        final int capacity = frame.capacity();
+        frame.release();
+        channel.finishAndReleaseAll();
+        Assert.assertEquals(framed, response, "The response should be one frame with both literals.");
+        Assert.assertTrue(capacity <= input.length + 16, "The buffer should fit the response, but its capacity is " + capacity);
     }
 
     /**
@@ -469,22 +560,12 @@ public class ImapClientRespReaderTest {
     }
 
     /**
-     * Tests that a braced count right after the "[" that opens a response code is not a literal, since a code starts with an atom.
+     * Tests that a braced count in or after a response code is not a literal, whatever the code and whether or not it is closed on its line.
      */
     @Test
-    public void testBraceRightAfterRespCodeOpenIsNotLiteral() {
-        final List<String> expected = Arrays.asList("* OK [{5}\r\n", "a1 OK\r\n");
-        Assert.assertEquals(decodeFrames(String.join("", expected)), expected, "Each line should be its own frame.");
-    }
-
-    /**
-     * Tests that a braced count in a response code other than BADCHARSET is not a literal, even when the code is not closed on its line, and that a
-     * lower-case BADCHARSET code still carries one.
-     */
-    @Test
-    public void testOnlyBadCharsetCodeCarriesLiteral() {
-        final List<String> expected = Arrays.asList("a1 OK [)x0(% {7}\r\n", "* OK [CAPABILITY IMAP4rev1 X {28}\r\n", "* OK [UIDVALIDITY 3] x {5}\r\n",
-                "a2 NO [ALERT\r\n", "* NO [badcharset ({5}\r\nUTF-8)] unsupported\r\n", "a3 OK\r\n");
+    public void testBracedCountInRespCodeIsNotLiteral() {
+        final List<String> expected = Arrays.asList("* OK [{5}\r\n", "a1 OK [)x0(% {7}\r\n", "* OK [CAPABILITY IMAP4rev1 X {28}\r\n",
+                "* OK [UIDVALIDITY 3] x {5}\r\n", "* NO [BADCHARSET ({5}\r\n", "a3 OK\r\n");
         Assert.assertEquals(decodeFrames(String.join("", expected)), expected, "Each response should be its own frame.");
     }
 
@@ -493,7 +574,7 @@ public class ImapClientRespReaderTest {
      */
     @Test
     public void testResponsesSplitIntoSingleByteReads() {
-        final List<String> expected = Arrays.asList("* NO [BADCHARSET ({5}\r\nUTF-8)] unsupported\r\n", "* 1 FETCH (BODY[] ~{3}\r\nabc)\r\n",
+        final List<String> expected = Arrays.asList("* 12 FETCH (A {5}\r\nUTF-8 B {1}\r\nx)\r\n", "* 1 FETCH (BODY[] ~{3}\r\nabc)\r\n",
                 "* NO Mailbox doesn't exist: Lists/Team{5}\r\n", "a1 OK\r\n");
         final EmbeddedChannel channel = new EmbeddedChannel(new ImapClientRespReader(Integer.MAX_VALUE));
         final byte[] input = String.join("", expected).getBytes(StandardCharsets.US_ASCII);
@@ -521,10 +602,10 @@ public class ImapClientRespReaderTest {
      */
     @Test
     public void testTooLongLineAfterLiteralDropsResponse() {
-        final EmbeddedChannel channel = new EmbeddedChannel(new ImapClientRespReader(8));
+        final EmbeddedChannel channel = new EmbeddedChannel(new ImapClientRespReader(16));
         final TooLongFrameException e = Assert.expectThrows(TooLongFrameException.class,
-                () -> channel.writeInbound(Unpooled.copiedBuffer("* X {2}\r\nxy 123456789\r\n", StandardCharsets.US_ASCII)));
-        Assert.assertEquals(e.getMessage(), "frame length (10) exceeds the allowed maximum (8)", "Exception message mismatched.");
+                () -> channel.writeInbound(Unpooled.copiedBuffer("* 1 FETCH (X {2}\r\nxy 12345678901234567\r\n", StandardCharsets.US_ASCII)));
+        Assert.assertEquals(e.getMessage(), "frame length (18) exceeds the allowed maximum (16)", "Exception message mismatched.");
         channel.writeInbound(Unpooled.copiedBuffer("b1 OK\r\n", StandardCharsets.US_ASCII));
         Assert.assertEquals(readFrames(channel), Arrays.asList("b1 OK\r\n"), "Only the response after the dropped one should be framed.");
     }

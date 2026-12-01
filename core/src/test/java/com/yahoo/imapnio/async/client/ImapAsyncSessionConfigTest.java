@@ -22,6 +22,11 @@ public class ImapAsyncSessionConfigTest {
         final int readTimeout = 2000;
         config.setReadTimeoutMillis(readTimeout);
         Assert.assertEquals(config.getReadTimeoutMillis(), readTimeout, "Result mismatched.");
+
+        Assert.assertEquals(config.getMaxLiteralBytes(), 40 * 1024 * 1024, "Default mismatched.");
+        final int maxLiteral = 3000;
+        config.setMaxLiteralBytes(maxLiteral);
+        Assert.assertEquals(config.getMaxLiteralBytes(), maxLiteral, "Result mismatched.");
     }
 
 }

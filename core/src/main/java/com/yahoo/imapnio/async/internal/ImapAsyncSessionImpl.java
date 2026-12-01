@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 
 import org.slf4j.Logger;
 
@@ -23,6 +24,7 @@ import com.yahoo.imapnio.async.request.CompressCommand;
 import com.yahoo.imapnio.async.request.IdleCommand;
 import com.yahoo.imapnio.async.request.ImapRequest;
 import com.yahoo.imapnio.async.response.ImapAsyncResponse;
+import com.yahoo.imapnio.client.ImapLiteralTooLongException;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -150,6 +152,10 @@ public class ImapAsyncSessionImpl implements ImapAsyncSession, ImapCommandChanne
         /** Request start time. */
         private long requestStartTimeInMillis;
 
+        /** Why the command failed while its responses are still arriving, or null if it has not. */
+        @Nullable
+        private ImapAsyncClientException failure;
+
         /**
          * Initializes a newly created {@link ImapCommandEntry} object so that it can handle the command responses and determine whether the request
          * is done.
@@ -215,6 +221,23 @@ public class ImapAsyncSessionImpl implements ImapAsyncSession, ImapCommandChanne
          */
         public String getTag() {
             return tag;
+        }
+
+        /**
+         * @return why the command failed while its responses are still arriving, or null if it has not
+         */
+        @Nullable
+        public ImapAsyncClientException getFailure() {
+            return failure;
+        }
+
+        /**
+         * Marks the command failed. Its future is done with the failure when its tagged response arrives.
+         *
+         * @param failure why the command failed
+         */
+        public void setFailure(@Nonnull final ImapAsyncClientException failure) {
+            this.failure = failure;
         }
 
         /**
@@ -481,6 +504,12 @@ public class ImapAsyncSessionImpl implements ImapAsyncSession, ImapCommandChanne
         if (curEntry != null) {
             curEntry.debugInfo(sb);
         }
+        if (cause instanceof ImapLiteralTooLongException) { // the reader dropped that one response and stays in step, so the session goes on
+            if (curEntry != null) {
+                curEntry.setFailure(new ImapAsyncClientException(FailureType.RESPONSE_LITERAL_TOO_LONG, cause, sessionId, sb.toString()));
+            }
+            return;
+        }
         requestDoneWithException(new ImapAsyncClientException(FailureType.CHANNEL_EXCEPTION, cause, sessionId, sb.toString()));
     }
 
@@ -503,6 +532,14 @@ public class ImapAsyncSessionImpl implements ImapAsyncSession, ImapCommandChanne
     public <T> void handleChannelResponse(@Nonnull final IMAPResponse serverResponse) {
         final ImapCommandEntry curEntry = getFirstEntry();
         if (curEntry == null) {
+            return;
+        }
+
+        if (curEntry.getFailure() != null) { // the command failed already: its other responses are dropped, its tagged response ends it
+            if (serverResponse.isTagged() && curEntry.getTag().equals(serverResponse.getTag())) {
+                removeFirstEntry();
+                curEntry.getFuture().done(curEntry.getFailure());
+            }
             return;
         }
 
