@@ -15,13 +15,18 @@ import io.netty.util.ReferenceCountUtil;
  * Reads server responses from the channel and frames each complete response, gluing every literal onto the response that carries it.
  *
  * <p>
- * Each byte of a line is read once: a single forward scan finds the line end and follows the response grammar (RFC 9051 sections 4 and 7, RFC 3501
- * sections 4 and 7). A response starts with a tag, "*" or "+". Status responses (OK, NO, BAD, BYE, PREAUTH) and continuation requests continue
- * with resp-text: an optional bracketed response code, then free-form text. Neither carries a literal, except the charset list of a BADCHARSET
- * code, which RFC 3501 defines as astrings; it is scanned as tokens, with quoted strings skipped so that a quoted "]" does not close it. Every
- * other response is scanned as tokens. A literal opens only where a string token starts, after SP or "(": "{" (or "~{" for a literal8, RFC 3516),
- * one or more digits, "}" and CRLF. Anything else, such as a folder name ending in {n} echoed in the text of a NO response, is part of the line,
- * and the response ends with that line.
+ * Each line is scanned forward along the response grammar (RFC 9051 sections 4 and 7, RFC 3501 sections 4 and 7). A response starts with a tag,
+ * "*" or "+". Status responses (OK, NO, BAD, BYE, PREAUTH) and continuation requests continue with resp-text: an optional bracketed response code,
+ * then free-form text. Neither carries a literal, except the charset list of a BADCHARSET code, which RFC 3501 defines as astrings; it is scanned
+ * as tokens, with quoted strings skipped so that a quoted "]" does not close it. Every other response is scanned as tokens. A literal opens only
+ * where a string token starts, after SP or "(": "{" (or "~{" for a literal8, RFC 3516), one or more digits, "}" and CRLF. Anything else, such as
+ * a folder name ending in {n} echoed in the text of a NO response, is part of the line, and the response ends with that line.
+ * </p>
+ *
+ * <p>
+ * Once a line reaches free-form text, or the tokens of a data response outside a BADCHARSET code, nothing later on it can change the scan, and
+ * only its last bytes can announce a literal. The rest of the line is then searched for its end with {@link ByteBuf#indexOf}, as a plain line
+ * decoder does, and only those last bytes are checked.
  * </p>
  *
  * @author kaituo
@@ -47,12 +52,6 @@ public class ImapClientRespReader extends ByteToMessageDecoder {
         QUOTED,
         /** After a backslash inside a quoted string. */
         QUOTED_ESCAPE,
-        /** After a "~" at the start of a token, which may begin a literal8. */
-        LITERAL8,
-        /** Reading the digits of a literal count. */
-        LITERAL_COUNT,
-        /** After the "}" of a literal count: the literal opens if the line ends here. */
-        LITERAL_END,
         /** In resp-text that cannot carry a literal: free-form text, or a response code other than BADCHARSET. Runs to the end of the line. */
         TEXT
     }
@@ -63,11 +62,31 @@ public class ImapClientRespReader extends ByteToMessageDecoder {
     /** The one response code whose arguments can carry a literal (RFC 3501 section 9). */
     private static final String BADCHARSET = "BADCHARSET";
 
+    /** SP in each of 8 bytes. */
+    private static final long SPACES = 0x2020202020202020L;
+
+    /** LF in each of 8 bytes. */
+    private static final long LINE_FEEDS = 0x0A0A0A0A0A0A0A0AL;
+
+    /** The low 7 bits of each of 8 bytes. */
+    private static final long LOW_BITS = 0x7F7F7F7F7F7F7F7FL;
+
+    /** The bit that turns an upper-case ASCII letter into its lower case, in each of 8 bytes. */
+    private static final long LOWER_CASE_BITS = 0x2020202020202020L;
+
+    /** The status words short enough to end within the first 8 bytes of a line, in lower case, as the low bytes of a long: ok, no, bad, bye. */
+    private static final long[] SHORT_STATUS_WORDS = { 0x6F6BL, 0x6E6FL, 0x626164L, 0x627965L };
+
     /** Number base for the literal count. */
     private static final int RADIX = 10;
 
-    /** Upper bound on the literal bytes allocated up front, so a large announced count cannot force a large allocation before the bytes arrive. */
-    private static final int MAX_INITIAL_LITERAL_CAPACITY = 64 * 1024;
+    /**
+     * Most bytes allocated for a literal before they arrive. A literal's count is trusted up to this size: its buffer is allocated in full when
+     * the count is read, in one allocation that is never regrown. The size covers a whole message at the limits mail providers set, 25 MB to
+     * 40 MB. A larger literal gets this much at first and as much again each time it is filled, so a count that is not backed by bytes cannot
+     * overflow the capacity or claim more than this.
+     */
+    private static final int MAX_TRUSTED_LITERAL = 40 * 1024 * 1024;
 
     /** Extra length to accommodate CRLF. */
     private static final int EXTRA_PADDING_LEN = 16;
@@ -93,14 +112,11 @@ public class ImapClientRespReader extends ByteToMessageDecoder {
     /** Where the scan of the current line stands. */
     private ScanState state;
 
-    /** Whether the next byte can start a token, that is, it follows SP or "(". */
-    private boolean tokenStart;
-
     /** Offset in the line where the word being read started. */
     private int wordStart;
 
-    /** Literal count read so far, or -1 before its first digit. */
-    private long count;
+    /** Whether the line starts with "+", which makes it a continuation request if a SP follows. */
+    private boolean plusFirst;
 
     /**
      * Constructor of IMAP client response reader.
@@ -145,7 +161,7 @@ public class ImapClientRespReader extends ByteToMessageDecoder {
 
                 // literals follows if reaching here
                 if (literalBuf == null) {
-                    literalBuf = Unpooled.buffer(lineBuf.readableBytes() + Math.min(literalCount, MAX_INITIAL_LITERAL_CAPACITY) + EXTRA_PADDING_LEN);
+                    literalBuf = Unpooled.buffer(lineBuf.readableBytes() + Math.min(literalCount, MAX_TRUSTED_LITERAL) + EXTRA_PADDING_LEN);
                 }
                 writeLiteralBufFromLineBuf(lineBuf); // add current line (ex: "* 1 FETCH (FLAGS (\Seen $NotJunk) BODY[] {4495}\r\n")
                 // back to top of loop to enter literal mode block
@@ -153,10 +169,25 @@ public class ImapClientRespReader extends ByteToMessageDecoder {
             } else { // LITERAL mode - read till reaching the count or end of inputBuf
                 final int avail = inputBuf.readableBytes(); // available bytes unread in inputBuf
                 final int actual = (literalCount <= avail) ? literalCount : avail; // actual length to copy
+                if (literalBuf.writableBytes() < actual) {
+                    growLiteralBuf(actual);
+                }
                 literalBuf.writeBytes(inputBuf, actual);
                 literalCount -= actual;
             }
         }
+    }
+
+    /**
+     * Grows the response buffer for literal bytes that do not fit, which happens for a literal after the first in a response and for one larger
+     * than {@link #MAX_TRUSTED_LITERAL}: to fit the rest of the literal, or {@link #MAX_TRUSTED_LITERAL} more bytes if the rest is larger.
+     *
+     * @param needed bytes about to be written
+     */
+    private void growLiteralBuf(final int needed) {
+        final long held = literalBuf.writerIndex();
+        final long target = Math.max(held + needed, held + Math.min(literalCount, MAX_TRUSTED_LITERAL) + EXTRA_PADDING_LEN);
+        literalBuf.capacity((int) Math.min(target, literalBuf.maxCapacity()));
     }
 
     /**
@@ -206,17 +237,31 @@ public class ImapClientRespReader extends ByteToMessageDecoder {
             startLine(literalBuf != null);
         }
         int i = start + scanned;
-        while (i < end) {
-            final byte b = inputBuf.getByte(i);
-            if (b == '\n' || (b == '\r' && i + 1 < end && inputBuf.getByte(i + 1) == '\n')) {
-                return endLine(inputBuf, i - start, b == '\r');
+        if (scanned == 0 && state == ScanState.TAG && end - start >= Long.BYTES) {
+            i += firstWords(inputBuf.getLong(start));
+        }
+        while (i < end && !isSettled()) {
+            // one checked read of the buffer for up to 8 bytes of the line, rather than one per byte
+            final int n = end - i >= Long.BYTES ? Long.BYTES : 1;
+            long bytes = n == Long.BYTES ? inputBuf.getLong(i) : (long) inputBuf.getByte(i) << (Long.SIZE - Byte.SIZE);
+            int k = 0;
+            while (k < n && !isSettled()) {
+                final byte b = (byte) (bytes >>> (Long.SIZE - Byte.SIZE));
+                if (b == '\n') {
+                    return endLine(inputBuf, i + k - start);
+                }
+                step(inputBuf, start, i + k - start, b);
+                bytes <<= Byte.SIZE;
+                k++;
             }
-            if (b == '\r' && i + 1 == end) { // whether a LF follows is not known yet
-                break;
+            i += k;
+        }
+        if (i < end) {
+            final int lf = inputBuf.indexOf(i, end, (byte) '\n');
+            if (lf >= 0) {
+                return endLine(inputBuf, lf - start);
             }
-            if (step(inputBuf, start, i - start, b)) { // otherwise the byte is read again in the state the step moved to
-                i++;
-            }
+            i = end;
         }
         scanned = i - start;
         if (scanned > maxLineLength) {
@@ -225,6 +270,61 @@ public class ImapClientRespReader extends ByteToMessageDecoder {
             throw tooLong(scanned);
         }
         return null;
+    }
+
+    /**
+     * Reads the tag and the word after it out of the first 8 bytes of a line, when both end within them, and moves the scan past them as
+     * {@link #step} would, without stepping byte by byte. Most lines start this way, such as "* 12 FETCH" or "a1 OK".
+     *
+     * @param first the first 8 bytes of the line, its first byte the highest
+     * @return the bytes read, through the SP after the word, or 0 if the line must be stepped: the two words do not both end within the 8 bytes,
+     *         the line ends before they do, or it starts a continuation request
+     */
+    private int firstWords(final long first) {
+        final long spaces = bytesEqualTo(first, SPACES);
+        final int sp1 = Long.numberOfLeadingZeros(spaces) / Byte.SIZE;
+        if (sp1 >= Long.BYTES - 1) {
+            return 0;
+        }
+        final int sp2 = Long.numberOfLeadingZeros(spaces & (-1L >>> ((sp1 + 1) * Byte.SIZE))) / Byte.SIZE;
+        final int lf = Long.numberOfLeadingZeros(bytesEqualTo(first, LINE_FEEDS)) / Byte.SIZE;
+        if (sp2 == Long.BYTES || lf < sp2 || (sp1 == 1 && (byte) (first >>> (Long.SIZE - Byte.SIZE)) == '+')) {
+            return 0;
+        }
+        final int len = sp2 - sp1 - 1;
+        final long word = len == 0 ? 0 : ((first | LOWER_CASE_BITS) << ((sp1 + 1) * Byte.SIZE)) >>> (Long.SIZE - len * Byte.SIZE);
+        state = isShortStatusWord(word) ? ScanState.RESP_TEXT : ScanState.TOKENS;
+        return sp2 + 1;
+    }
+
+    /**
+     * @param bytes 8 bytes
+     * @param pattern the byte to look for, in each of 8 bytes
+     * @return the high bit set in each of the 8 bytes that equals the pattern's byte, and no other bit
+     */
+    private long bytesEqualTo(final long bytes, final long pattern) {
+        final long diff = bytes ^ pattern;
+        return ~(((diff & LOW_BITS) + LOW_BITS) | diff | LOW_BITS);
+    }
+
+    /**
+     * @param word the bytes of a word in lower case, as the low bytes of a long
+     * @return true if the word is one of {@link #SHORT_STATUS_WORDS}
+     */
+    private boolean isShortStatusWord(final long word) {
+        for (final long statusWord : SHORT_STATUS_WORDS) {
+            if (word == statusWord) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @return true if nothing later on the line can change the scan: it is in free-form text, or in tokens outside a BADCHARSET code
+     */
+    private boolean isSettled() {
+        return state == ScanState.TEXT || (state == ScanState.TOKENS && !inCode);
     }
 
     /**
@@ -245,23 +345,70 @@ public class ImapClientRespReader extends ByteToMessageDecoder {
     }
 
     /**
-     * Ends the line at the given offset and reads it from the input.
+     * Ends the line at its LF and reads it from the input.
      *
      * @param inputBuf the input, whose reader index is at the start of the line
-     * @param contentLen length of the line without its line terminator
-     * @param crlf true if the line ends with CRLF, false if with a bare LF
+     * @param lf offset of the LF in the line
      * @return the line with its line terminator
      * @throws TooLongFrameException if the line is longer than {@link #maxLineLength}
      */
-    private ByteBuf endLine(@Nonnull final ByteBuf inputBuf, final int contentLen, final boolean crlf) throws TooLongFrameException {
+    private ByteBuf endLine(@Nonnull final ByteBuf inputBuf, final int lf) throws TooLongFrameException {
         scanned = 0;
-        final int lineLen = contentLen + (crlf ? 2 : 1);
+        final int start = inputBuf.readerIndex();
+        // the last two bytes before the LF in one read: a CR, and before it the "}" that would close a literal count
+        final int last = lf >= 2 ? inputBuf.getShort(start + lf - 2) : lf == 1 ? inputBuf.getByte(start) : 0;
+        final boolean crlf = (byte) last == '\r';
+        final boolean brace = (byte) (last >> Byte.SIZE) == '}';
+        final int contentLen = crlf ? lf - 1 : lf;
         if (contentLen > maxLineLength) {
-            inputBuf.skipBytes(lineLen);
+            inputBuf.skipBytes(lf + 1);
             throw tooLong(contentLen);
         }
-        literalCount = (crlf && state == ScanState.LITERAL_END) ? (int) count : -1;
-        return inputBuf.readRetainedSlice(lineLen);
+        literalCount = (crlf && brace && state == ScanState.TOKENS) ? literalAtEnd(inputBuf, start, start + contentLen) : -1;
+        return inputBuf.readRetainedSlice(lf + 1);
+    }
+
+    /**
+     * Reads the literal announcement the line ends with, if any: "{" or "~{" at the start of a token, that is, after SP or "(", then one or more
+     * digits and "}". Called only when the line ends with "}" in {@link ScanState#TOKENS}, which these bytes cannot leave, so they are all tokens.
+     *
+     * @param lineBuf buffer holding the line
+     * @param start index where the line starts
+     * @param contentEnd index after the last byte before the line terminator
+     * @return the literal count, or -1 if the line does not end with a literal announcement or its count exceeds {@link Integer#MAX_VALUE}
+     */
+    private int literalAtEnd(@Nonnull final ByteBuf lineBuf, final int start, final int contentEnd) {
+        final int close = contentEnd - 1;
+        int open = close - 1;
+        while (open >= start && isDigit(lineBuf.getByte(open))) {
+            open--;
+        }
+        if (open == close - 1 || open < start || lineBuf.getByte(open) != '{') {
+            return -1;
+        }
+        int before = open - 1;
+        if (before >= start && lineBuf.getByte(before) == '~') {
+            before--;
+        }
+        if (before < start || (lineBuf.getByte(before) != ' ' && lineBuf.getByte(before) != '(')) {
+            return -1;
+        }
+        long count = 0;
+        for (int i = open + 1; i < close; i++) {
+            count = count * RADIX + (lineBuf.getByte(i) - '0');
+            if (count > Integer.MAX_VALUE) {
+                return -1;
+            }
+        }
+        return (int) count;
+    }
+
+    /**
+     * @param b the byte
+     * @return true if the byte is an ASCII digit
+     */
+    private boolean isDigit(final byte b) {
+        return b >= '0' && b <= '9';
     }
 
     /**
@@ -290,33 +437,31 @@ public class ImapClientRespReader extends ByteToMessageDecoder {
             inCode = false;
         }
         state = continuing ? ScanState.TOKENS : ScanState.TAG;
-        tokenStart = false;
         wordStart = 0;
-        count = -1;
+        plusFirst = false;
     }
 
     /**
-     * Moves the scan of the line over one byte of its content.
+     * Moves the scan of the line over one byte, until the line is settled (see {@link #isSettled()}).
      *
      * @param lineBuf buffer holding the line
      * @param start index in the buffer where the line starts
      * @param pos offset of the byte in the line
      * @param b the byte
-     * @return true if the byte was consumed, false if it must be read again in the new state
      */
-    private boolean step(@Nonnull final ByteBuf lineBuf, final int start, final int pos, final byte b) {
-        boolean consumed = true;
+    private void step(@Nonnull final ByteBuf lineBuf, final int start, final int pos, final byte b) {
         switch (state) {
         case TAG:
             if (b == ' ') {
-                state = (pos == 1 && lineBuf.getByte(start) == '+') ? ScanState.RESP_TEXT : ScanState.STATUS_WORD;
+                state = (pos == 1 && plusFirst) ? ScanState.RESP_TEXT : ScanState.STATUS_WORD;
                 wordStart = pos + 1;
+            } else if (pos == 0) {
+                plusFirst = b == '+';
             }
             break;
         case STATUS_WORD:
             if (b == ' ') {
                 state = isStatusWord(lineBuf, start + wordStart, start + pos) ? ScanState.RESP_TEXT : ScanState.TOKENS;
-                tokenStart = true;
             }
             break;
         case RESP_TEXT:
@@ -324,27 +469,22 @@ public class ImapClientRespReader extends ByteToMessageDecoder {
             wordStart = pos + 1;
             break;
         case CODE_NAME:
-            if (b == ' ') {
+            if (pos == wordStart && b != 'B' && b != 'b') { // not BADCHARSET, so the rest of the line is text
+                state = ScanState.TEXT;
+            } else if (b == ' ') {
                 inCode = matchesWord(lineBuf, start + wordStart, start + pos, BADCHARSET);
                 state = inCode ? ScanState.TOKENS : ScanState.TEXT;
-                tokenStart = true;
             } else if (b == ']') {
                 state = ScanState.TEXT;
             }
             break;
-        case TOKENS:
-            if (b == '"' && inCode) { // quotes cannot span a line end, so only a quoted "]" in a BADCHARSET code changes framing
+        case TOKENS: // inside a BADCHARSET code; quotes cannot span a line end, so only a quoted "]" changes framing
+            if (b == '"') {
                 state = ScanState.QUOTED;
-            } else if (b == ']' && inCode) {
+            } else if (b == ']') {
                 inCode = false;
                 state = ScanState.TEXT;
-            } else if (tokenStart && b == '{') {
-                state = ScanState.LITERAL_COUNT;
-                count = -1;
-            } else if (tokenStart && b == '~') {
-                state = ScanState.LITERAL8;
             }
-            tokenStart = b == ' ' || b == '(';
             break;
         case QUOTED:
             if (b == '\\') {
@@ -353,39 +493,10 @@ public class ImapClientRespReader extends ByteToMessageDecoder {
                 state = ScanState.TOKENS;
             }
             break;
-        case QUOTED_ESCAPE:
+        default: // QUOTED_ESCAPE; a settled line is never stepped
             state = ScanState.QUOTED;
             break;
-        case LITERAL8:
-            if (b == '{') {
-                state = ScanState.LITERAL_COUNT;
-                count = -1;
-            } else {
-                state = ScanState.TOKENS;
-                consumed = false;
-            }
-            break;
-        case LITERAL_COUNT:
-            if (b >= '0' && b <= '9') {
-                count = Math.max(count, 0) * RADIX + (b - '0');
-                if (count > Integer.MAX_VALUE) {
-                    state = ScanState.TOKENS;
-                }
-            } else if (b == '}' && count >= 0) {
-                state = ScanState.LITERAL_END;
-            } else {
-                state = ScanState.TOKENS;
-                consumed = false;
-            }
-            break;
-        case LITERAL_END:
-            state = ScanState.TOKENS;
-            consumed = false;
-            break;
-        default: // TEXT runs to the end of the line
-            break;
         }
-        return consumed;
     }
 
     /**
