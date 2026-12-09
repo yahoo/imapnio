@@ -176,6 +176,29 @@ public class ImapAsyncClientTest {
     }
 
     /**
+     * Tests that creating a session with a negative limit on literal size fails the returned future and does not connect.
+     *
+     * @throws URISyntaxException will not throw
+     * @throws InterruptedException will not throw
+     */
+    @Test
+    public void testCreateSessionNegativeMaxLiteralBytesFails() throws URISyntaxException, InterruptedException {
+        final Bootstrap bootstrap = Mockito.mock(Bootstrap.class);
+        final ImapAsyncClient aclient = new ImapAsyncClient(Clock.systemUTC(), bootstrap, Mockito.mock(EventLoopGroup.class),
+                Mockito.mock(Logger.class));
+        final ImapAsyncSessionConfig config = new ImapAsyncSessionConfig();
+        config.setMaxLiteralBytes(-1);
+
+        final Future<ImapAsyncCreateSessionResponse> future = aclient.createSession(new URI(SERVER_URI_STR), config, null, null,
+                DebugMode.DEBUG_OFF);
+
+        final ExecutionException e = Assert.expectThrows(ExecutionException.class, () -> future.get());
+        final ImapAsyncClientException cause = (ImapAsyncClientException) e.getCause();
+        Assert.assertEquals(cause.getFailureType(), FailureType.INVALID_INPUT, "Failure type mismatched.");
+        Mockito.verify(bootstrap, Mockito.never()).connect(Mockito.anyString(), Mockito.anyInt());
+    }
+
+    /**
      * Tests default ImapAsyncClient behavior.
      *
      * @throws SSLException will not throw

@@ -42,7 +42,7 @@ Then, update your project's pom.xml file dependencies, as follows:
   <dependency>
       <groupId>com.yahoo.imapnio</groupId>
       <artifactId>imapnio.core</artifactId>
-      <version>6.1.1</version>
+      <version>6.2.0</version>
   </dependency>
 ```
 Finally, import the relevant classes and use this library according to the usage section below.
@@ -71,6 +71,9 @@ The following code examples demonstrate basic functionality relate to connecting
   final ImapAsyncSessionConfig config = new ImapAsyncSessionConfig();
   config.setConnectionTimeoutMillis(5000);
   config.setReadTimeoutMillis(6000);
+  // largest literal, such as a message body, read from the server; a command whose response announces a larger one fails
+  // with RESPONSE_LITERAL_TOO_LONG and the session stays usable. Default is 40 MB
+  config.setMaxLiteralBytes(40 * 1024 * 1024);
   final List<String> sniNames = null;
 
   final InetSocketAddress localAddress = null;
