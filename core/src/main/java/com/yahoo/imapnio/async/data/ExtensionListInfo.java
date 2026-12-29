@@ -37,7 +37,7 @@ public class ExtensionListInfo extends ListInfo {
         SUBSCRIBED("\\Subscribed");
 
         /**
-         * Initializes a ExtendedListAttribute instance with the actual keyword.
+         * Initializes an ExtendedListAttribute instance with the actual keyword.
          *
          * @param value the actual keyword
          */

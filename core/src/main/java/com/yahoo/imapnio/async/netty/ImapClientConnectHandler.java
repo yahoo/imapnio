@@ -54,7 +54,7 @@ public class ImapClientConnectHandler extends MessageToMessageDecoder<IMAPRespon
      *
      * @param clock The Clock instance
      * @param sessionFuture imap session future, should be set to done once ok is received
-     * @param logger the {@link Logger} instance for @{ImapAsyncSessionImpl}
+     * @param logger the {@link Logger} instance for {@link ImapAsyncSessionImpl}
      * @param logOpt logging option for the session to be created
      * @param sessionId the session id
      * @param sessionCtx context for the session information, its toString() method will be called to be used for logging and exception getMessage()
@@ -98,7 +98,7 @@ public class ImapClientConnectHandler extends MessageToMessageDecoder<IMAPRespon
                 logger.error("[{},{}] Server response without OK:{}", sessionId, sessionCtx.toString(), serverResponse.toString());
             }
             sessionCreatedFuture.done(new ImapAsyncClientException(FailureType.CONNECTION_FAILED_WITHOUT_OK_RESPONSE));
-            close(ctx); // closing the channel if we r not getting a ok greeting
+            close(ctx); // closing the channel if we are not getting an ok greeting
         }
         cleanup();
     }

@@ -71,7 +71,7 @@ public class ImapFuture<V> implements Future<V> {
     }
 
     /**
-     * Registers a callback to be called when the future fails. If the future did already failed, the callback
+     * Registers a callback to be called when the future fails. If the future has already failed, the callback
      * is run straight away.
      *
      * Be aware that this callback might run on the Netty event loop thus avoid blocking calls.

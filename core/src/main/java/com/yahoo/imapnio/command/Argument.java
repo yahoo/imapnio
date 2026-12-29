@@ -14,7 +14,7 @@ import com.sun.mail.iap.ProtocolException;
  */
 public class Argument extends com.sun.mail.iap.Argument {
     /**
-     * Creates a IMAP Argument object.
+     * Creates an IMAP Argument object.
      */
     public Argument() {
     }

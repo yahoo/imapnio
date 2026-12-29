@@ -3,7 +3,7 @@
 # imapnio
 A Java library that supports NIO (Non-blocking I/O) based IMAP clients.
 
-The IMAP NIO client provides a framework to access an IMAP message store using None-blocking I/O mechanism.  This design scales well for thousands of connections per machine and reduces contention when using a large number of threads and CPUs.
+The IMAP NIO client provides a framework to access an IMAP message store using Non-blocking I/O mechanism.  This design scales well for thousands of connections per machine and reduces contention when using a large number of threads and CPUs.
 
 
 ## Table of Contents
@@ -18,7 +18,7 @@ The IMAP NIO client provides a framework to access an IMAP message store using N
 
 ## Background
 
-The traditional accessing IMAP message store uses [JavaMail API](https://www.oracle.com/technetwork/java/javamail/index.html), which requires a blocking I/O. In this case, threads are blocked when performing I/O with the other end. This project was developed to relieve the waiting thread to perform other tasks, and it's design efficiently improves thread utilization to maximize hardware throughput and capacity.
+The traditional accessing IMAP message store uses [JavaMail API](https://www.oracle.com/technetwork/java/javamail/index.html), which requires a blocking I/O. In this case, threads are blocked when performing I/O with the other end. This project was developed to relieve the waiting thread to perform other tasks, and its design efficiently improves thread utilization to maximize hardware throughput and capacity.
 
 Some of the more distinguishing features of this library are:
 - Highly customizable thread model and server/client idle max limit.
@@ -55,11 +55,11 @@ Finally, import the relevant classes and use this library according to the usage
 
 ## Usage
 
-The following code examples demonstrate basic functionality relate to connecting to and communicating with IMAP servers.
+The following code examples demonstrate basic functionality related to connecting to and communicating with IMAP servers.
 
 ### Create a client
 ```java
-  // Create a ImapAsyncClient instance with number of threads to handle the server requests
+  // Create an ImapAsyncClient instance with number of threads to handle the server requests
   final int numOfThreads = 5;
   final ImapAsyncClient imapClient = new ImapAsyncClient(numOfThreads);
 ```
@@ -89,7 +89,7 @@ For an `imaps` URI, the server certificate must be trusted and must be issued fo
 when `sniNames` is given, and the URI host otherwise, so a client that connects by IP address can pass the server's name as an SNI name.
 
 ### Execute the IMAP command to IMAP server
-Following codes uses a Capability command as an example.
+The following code uses a Capability command as an example.
 
 ```java
   // Executes the capability command
