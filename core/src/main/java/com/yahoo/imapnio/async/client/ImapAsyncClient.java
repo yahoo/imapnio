@@ -103,7 +103,7 @@ public class ImapAsyncClient {
     private final EventLoopGroup group;
 
     /**
-     * This class initialized the pipeline with the right handlers.
+     * This class initializes the pipeline with the right handlers.
      */
     final class ImapClientChannelInitializer extends ChannelInitializer<SocketChannel> {
         /** Read timeout for channel. */
@@ -157,7 +157,7 @@ public class ImapAsyncClient {
      *
      * @param clock Clock instance
      * @param bootstrap a {@link Bootstrap} instance that makes it easy to bootstrap a {@link Channel} to use for clients
-     * @param group an @{link EventLoopGroup} instance allowing registering {@link Channel}s for processing later selection during the event loop
+     * @param group an {@link EventLoopGroup} instance allowing registering {@link Channel}s for processing later selection during the event loop
      * @param logger Logger instance
      */
     ImapAsyncClient(@Nonnull final Clock clock, @Nonnull final Bootstrap bootstrap, @Nonnull final EventLoopGroup group,
@@ -175,7 +175,7 @@ public class ImapAsyncClient {
      **
      * @param serverUri IMAP server URI
      * @param config configuration to be used for this session/connection
-     * @param localAddress the local network interface to us
+     * @param localAddress the local network interface to use
      * @param sniNames Server Name Indication names list
      * @param logOpt session logging option for the session to be created
      * @return the ChannelFuture object
@@ -190,7 +190,7 @@ public class ImapAsyncClient {
      **
      * @param serverUri IMAP server URI
      * @param config configuration to be used for this session/connection
-     * @param localAddress the local network interface to us
+     * @param localAddress the local network interface to use
      * @param sniNames Server Name Indication names list
      * @param logOpt session logging option for the session to be created
      * @param sessionCtx context associated with the session created. Its toString() will be called upon displaying exception or debug logging
@@ -207,7 +207,7 @@ public class ImapAsyncClient {
      **
      * @param serverUri IMAP server URI
      * @param config configuration to be used for this session/connection
-     * @param localAddress the local network interface to us
+     * @param localAddress the local network interface to use
      * @param sniNames Server Name Indication names list
      * @param logOpt session logging option for the session to be created
      * @param sessionCtx context associated with the session created. Its toString() will be called upon displaying exception or debug logging

@@ -38,7 +38,7 @@ public interface ImapAsyncSession {
     void setDebugMode(DebugMode debugMode);
 
     /**
-     * Sends a IMAP command to the server.
+     * Sends an IMAP command to the server.
      *
      * @param <T> the data type for returning in getNextCommandLineAfterContinuation call
      *

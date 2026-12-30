@@ -23,7 +23,7 @@ public class ImapClientCommandRespHandler extends MessageToMessageDecoder<IMAPRe
     private ImapCommandChannelEventProcessor processor;
 
     /**
-     * Initialized a handler to process pipeline response and events. This handler should include client business logic.
+     * Initializes a handler to process pipeline response and events. This handler should include client business logic.
      *
      * @param processor imap channel processor that handles the imap events
      */

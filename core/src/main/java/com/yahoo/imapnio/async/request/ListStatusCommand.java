@@ -79,7 +79,7 @@ public class ListStatusCommand extends ImapRequestAdapter {
      * Initializes a {@link ListStatusCommand} with ref, multi-mailbox and list of status items. Here multi-mailbox is allowed.
      *
      * @param ref the reference string
-     * @param multiPatterns list of pattern specified in RFC5258, LIST-EXTEND capability. For ex, INBOX or Sent/%
+     * @param multiPatterns list of patterns specified in RFC5258, LIST-EXTENDED capability. For ex, INBOX or Sent/%
      * @param items list of items for status to be returned.
      * @throws ImapAsyncClientException if given input is invalid
      */
@@ -92,8 +92,8 @@ public class ListStatusCommand extends ImapRequestAdapter {
      * Initializes a {@link ListStatusCommand} with ref, multi-mailbox, other returned options and list of status items.
      *
      * @param ref the reference string
-     * @param multiPatterns list of pattern specified in RFC5258, LIST-EXTEND capability. For ex, INBOX or Sent/%
-     * @param otherReturnOptions allow callers to pass other return options, beside STATUS
+     * @param multiPatterns list of patterns specified in RFC5258, LIST-EXTENDED capability. For ex, INBOX or Sent/%
+     * @param otherReturnOptions allow callers to pass other return options, besides STATUS
      * @param items list of items for status to be returned.
      * @throws ImapAsyncClientException if given input is invalid
      */

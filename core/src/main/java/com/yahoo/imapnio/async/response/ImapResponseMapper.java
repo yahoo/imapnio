@@ -196,7 +196,7 @@ public class ImapResponseMapper {
         }
 
         /**
-         * Parses APPEND response to a AppendUID instance.
+         * Parses APPEND response to an AppendUID instance.
          *
          * @param rs the APPEND responses
          * @return AppendUID instance

@@ -392,7 +392,7 @@ public class ImapAsyncSessionImpl implements ImapAsyncSession, ImapCommandChanne
      */
     private void sendRequest(@Nonnull final ByteBuf request, @Nonnull final ImapRequest command) throws ImapAsyncClientException {
         if (isDebugEnabled()) {
-            // log given request if it not sensitive, otherwise log the debug data decided by command
+            // log given request if it is not sensitive, otherwise log the debug data decided by command
             logger.debug(CLIENT_LOG_REC, sessionId, getUserInfo(),
                     (!command.isCommandLineDataSensitive()) ? request.toString(StandardCharsets.UTF_8) : command.getDebugData());
         }
@@ -587,7 +587,7 @@ public class ImapAsyncSessionImpl implements ImapAsyncSession, ImapCommandChanne
                     final JdkZlibDecoder decoder = new JdkZlibDecoder(ZlibWrapper.NONE, 0);
                     final JdkZlibEncoder encoder = new JdkZlibEncoder(ZlibWrapper.NONE, 5);
                     if (pipeline.get(ImapAsyncClient.SSL_HANDLER) == null) {
-                        // no SSL handler, deflater/enflater has to be first
+                        // no SSL handler, deflater/inflater has to be first
                         pipeline.addFirst(ZLIB_DECODER, decoder);
                         pipeline.addFirst(ZLIB_ENCODER, encoder);
                     } else {
@@ -642,7 +642,7 @@ public class ImapAsyncSessionImpl implements ImapAsyncSession, ImapCommandChanne
         /**
          * Initializes a channel close listener with ImapFuture instance.
          *
-         * @param imapFuture the future for caller of @{link ImapAsyncSession} close method
+         * @param imapFuture the future for caller of {@link ImapAsyncSession} close method
          */
         ImapChannelClosedListener(final ImapFuture<Boolean> imapFuture) {
             this.imapSessionCloseFuture = imapFuture;

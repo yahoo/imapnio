@@ -108,7 +108,7 @@ public class ImapAsyncClientException extends Exception {
     private String detail;
 
     /**
-     * Initializes a {code ImapAsyncClientException} with failure type. It is used when session is not created.
+     * Initializes a {@code ImapAsyncClientException} with failure type. It is used when session is not created.
      *
      * @param failureType the reason it fails
      */
@@ -117,7 +117,7 @@ public class ImapAsyncClientException extends Exception {
     }
 
     /**
-     * Initializes a {code ImapAsyncClientException} with failure type and a detail message.
+     * Initializes a {@code ImapAsyncClientException} with failure type and a detail message.
      *
      * <p>
      * The detail is meant to pinpoint the failure, for example naming the command argument that was rejected. Callers must not put
@@ -133,7 +133,7 @@ public class ImapAsyncClientException extends Exception {
     }
 
     /**
-     * Initializes a {code ImapAsyncClientException}with failure type and cause. It is used when session is not created.
+     * Initializes a {@code ImapAsyncClientException} with failure type and cause. It is used when session is not created.
      *
      * @param failureType the reason it fails
      * @param cause the exception underneath
@@ -143,7 +143,7 @@ public class ImapAsyncClientException extends Exception {
     }
 
     /**
-     * Initializes a {code ImapAsyncClientException} with failure type and session id.
+     * Initializes a {@code ImapAsyncClientException} with failure type and session id.
      *
      * @param failureType the reason it fails
      * @param sessionId the session id
